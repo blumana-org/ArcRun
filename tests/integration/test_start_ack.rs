@@ -296,7 +296,10 @@ async fn durable_wait_ack_or_expiration() {
     assert_eq!(stopped["already_terminal"], 4);
     stop.send(true).unwrap();
     worker.await.unwrap();
-    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5);
+    assert_eq!(
+        std::sync::atomic::AtomicUsize::load(&hits, std::sync::atomic::Ordering::SeqCst),
+        5
+    );
     let released = diesel::sql_query("SELECT 1 FROM rule_slot WHERE used = 0")
         .execute(&mut conn)
         .await
