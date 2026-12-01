@@ -1,0 +1,72 @@
+name: Java SDK
+
+on:
+  push:
+    branches:
+      - "master"
+      - "main"
+    paths:
+      - "sdk-java/**"
+      - ".github/workflows/java-sdk.yaml"
+    tags:
+      - "java-sdk-v*"
+  pull_request:
+    paths:
+      - "sdk-java/**"
+      - ".github/workflows/java-sdk.yaml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: sdk-java
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      # The Quarkus integration tests start PostgreSQL + plawn/arcrun:master through Dev Services
+      # (Docker is available on ubuntu-latest runners).
+      - name: Build and test
+        run: mvn -B -ntp verify
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/java-sdk-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+
+      - name: Set release version from tag
+        run: mvn -B -ntp versions:set -DnewVersion="${GITHUB_REF_NAME#java-sdk-v}" -DgenerateBackupPoms=false -DprocessAllModules=true
+
+      - name: Publish to GitHub Packages
+        run: mvn -B -ntp deploy -DskipTests
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
