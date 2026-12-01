@@ -37,7 +37,7 @@ public interface ArcRunConfig {
 
         /**
          * URL at which ArcRun reaches this application, used to build start, event and cancel webhooks (e.g.
-         * {@code http://my-service:8080}). Set by Dev Services to {@code http://host.docker.internal:<port>}.
+         * {@code http://my-service:8080}). Set by Dev Services to {@code http://host.testcontainers.internal:<port>}.
          */
         Optional<String> publicUrl();
 

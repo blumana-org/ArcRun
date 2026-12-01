@@ -2,28 +2,36 @@ package org.tinyest.arcrun.quarkus.deployment;
 
 import io.quarkus.deployment.builditem.Startable;
 import java.time.Duration;
+import org.testcontainers.Testcontainers;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
 
-/** PostgreSQL + ArcRun on a private network; ArcRun reaches the application through host.docker.internal. */
+/**
+ * PostgreSQL + ArcRun on a private network. ArcRun reaches the application through Testcontainers' host port
+ * forwarding ({@code host.testcontainers.internal}), which works on Docker Desktop and Linux alike while the
+ * application keeps listening on localhost only.
+ */
 final class ArcRunContainers implements Startable {
 
-    static final String HOST_ALIAS = "host.docker.internal";
+    static final String HOST_ALIAS = "host.testcontainers.internal";
     private static final int PORT = 8085;
 
     private final String image;
     private final String postgresImage;
     private final String token;
+    private final Integer hostPort;
     private Network network;
     private GenericContainer<?> postgres;
     private GenericContainer<?> arcrun;
 
-    ArcRunContainers(String image, String postgresImage, String token) {
+    /** @param hostPort application port to forward into the network, or {@code null} when ArcRun calls elsewhere */
+    ArcRunContainers(String image, String postgresImage, String token, Integer hostPort) {
         this.image = image;
         this.postgresImage = postgresImage;
         this.token = token;
+        this.hostPort = hostPort;
     }
 
     @Override
@@ -50,12 +58,15 @@ final class ArcRunContainers implements Startable {
                 .withEnv("SKIP_SSRF_VALIDATION", "1")
                 .withEnv("WORKER_LOOP_INTERVAL_MS", "200")
                 .withEnv("WEBHOOK_DELIVERY_INTERVAL_MS", "200")
-                .withExtraHost(HOST_ALIAS, "host-gateway")
                 .withExposedPorts(PORT)
                 .waitingFor(Wait.forHttp("/ready").forPort(PORT).forStatusCode(200))
                 .withStartupTimeout(Duration.ofMinutes(2));
         if (token != null && !token.isBlank()) {
             arcrun.withEnv("AUTH_TOKEN", token);
+        }
+        if (hostPort != null) {
+            // Must happen before the container starts so it gets the forwarding route.
+            Testcontainers.exposeHostPorts(hostPort);
         }
         arcrun.start();
     }

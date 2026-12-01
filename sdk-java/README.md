@@ -183,7 +183,7 @@ The build fails when a handler is invalid: a wrong signature, a static or privat
 | `arcrun.token` | none | Bearer token, if ArcRun sets `AUTH_TOKEN` |
 | `arcrun.request-timeout` / `arcrun.connect-timeout` | `30s` / `5s` | Client timeouts |
 | `arcrun.worker.enabled` | `true` | Mount the receiver routes |
-| `arcrun.worker.public-url` | Dev Services: `http://host.docker.internal:<port>` | URL that ArcRun uses to call this application |
+| `arcrun.worker.public-url` | Dev Services: `http://host.testcontainers.internal:<port>` | URL that ArcRun uses to call this application |
 | `arcrun.worker.base-path` | `/arcrun` | Route prefix |
 | `arcrun.worker.shared-secret` | none | Value for `X-ArcRun-Worker-Secret` (strongly recommended) |
 | `arcrun.worker.progress-flush-interval` | `5s` | Progress flush period |
@@ -200,7 +200,7 @@ The build fails when a handler is invalid: a wrong signature, a static or privat
 - **Health:** with `quarkus-smallrye-health`, a readiness check named `ArcRun` calls `GET /ready`.
 - **OpenTelemetry:** with `quarkus-opentelemetry`, outgoing client calls carry the current trace context.
 - **Dev Services:** in dev and test mode, when `arcrun.url` is not set and Docker is available, the extension starts PostgreSQL and ArcRun.
-  - ArcRun reaches the application through `host.docker.internal`, which is allowed by `ALLOWED_HOSTNAMES`.
+  - ArcRun reaches the application through Testcontainers port forwarding (`host.testcontainers.internal`), so the application can keep listening on localhost. This requires a fixed HTTP port, not `0`.
   - The extension sets `arcrun.url` and `arcrun.worker.public-url` automatically.
   - A `@QuarkusTest` can therefore create tasks and watch them run without any setup. See `arcrun-quarkus/integration-tests`.
 
