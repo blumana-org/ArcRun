@@ -45,9 +45,6 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/java-sdk-v')
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -58,15 +55,19 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-          server-id: github
-          server-username: GITHUB_ACTOR
-          server-password: GITHUB_TOKEN
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
 
       - name: Set release version from tag
         run: mvn -B -ntp versions:set -DnewVersion="${GITHUB_REF_NAME#java-sdk-v}" -DgenerateBackupPoms=false -DprocessAllModules=true
 
-      - name: Publish to GitHub Packages
-        run: mvn -B -ntp deploy -DskipTests
+      # Signs every artifact and uploads the bundle to the Central Portal (namespace io.github.blumana-org).
+      - name: Publish to Maven Central
+        run: mvn -B -ntp -Prelease deploy -DskipTests
         env:
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}

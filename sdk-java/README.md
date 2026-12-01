@@ -12,34 +12,17 @@ The API is synchronous by design. Run it on virtual threads, which is the worker
 
 ## Installation
 
-The artifacts are published to GitHub Packages. That registry requires authentication, even for reads. Add a server entry with a token that has `read:packages` to `~/.m2/settings.xml`:
+The artifacts are published to Maven Central under the `io.github.blumana-org` group. No extra repository or token is needed:
 
 ```xml
-<servers>
-  <server>
-    <id>github-arcrun</id>
-    <username>YOUR_GITHUB_USER</username>
-    <password>YOUR_TOKEN</password>
-  </server>
-</servers>
-```
-
-Then add the repository and the dependency to your `pom.xml`:
-
-```xml
-<repositories>
-  <repository>
-    <id>github-arcrun</id>
-    <url>https://maven.pkg.github.com/blumana-org/ArcRun</url>
-  </repository>
-</repositories>
-
 <dependency>
-  <groupId>org.tinyest.arcrun</groupId>
+  <groupId>io.github.blumana-org</groupId>
   <artifactId>arcrun-quarkus</artifactId> <!-- or arcrun-client / arcrun-worker-core -->
   <version>0.1.0</version>
 </dependency>
 ```
+
+Java packages stay under `org.tinyest.arcrun`. The SDK is licensed under [Apache-2.0](../LICENSE).
 
 ## Client
 
@@ -211,4 +194,4 @@ cd sdk-java
 mvn verify          # unit tests + Quarkus end-to-end tests (needs Docker)
 ```
 
-Releases are published by `.github/workflows/java-sdk.yaml` when a `java-sdk-v<version>` tag is pushed, for example `java-sdk-v0.1.0`.
+Releases are published to Maven Central by `.github/workflows/java-sdk.yaml` when a `java-sdk-v<version>` tag is pushed, for example `java-sdk-v0.1.0`. The workflow needs the `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` (Central Portal user token), `MAVEN_GPG_PRIVATE_KEY` and `MAVEN_GPG_PASSPHRASE` repository secrets. Run `mvn -Prelease -Dgpg.skip verify` to check the release artifacts locally.
