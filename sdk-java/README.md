@@ -30,7 +30,7 @@ Then add the repository and the dependency to your `pom.xml`:
 <repositories>
   <repository>
     <id>github-arcrun</id>
-    <url>https://maven.pkg.github.com/tinyest-org/ArcRun</url>
+    <url>https://maven.pkg.github.com/blumana-org/ArcRun</url>
   </repository>
 </repositories>
 
