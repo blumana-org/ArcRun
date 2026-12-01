@@ -20,7 +20,7 @@ class ArcRunDevServicesProcessor {
     private static final Logger LOG = Logger.getLogger(ArcRunDevServicesProcessor.class);
 
     /** Equality drives container reuse across dev-mode restarts. */
-    record ServiceConfig(String image, String postgresImage, String token) {
+    record ServiceConfig(String image, String postgresImage, String token, Integer hostPort) {
     }
 
     @BuildStep(onlyIf = {IsDevServicesSupportedByLaunchMode.class, DevServicesConfig.Enabled.class})
@@ -40,22 +40,28 @@ class ArcRunDevServicesProcessor {
             return;
         }
         String token = cfg.getOptionalValue("arcrun.token", String.class).orElse(null);
-        ServiceConfig service = new ServiceConfig(ds.imageName(), ds.postgresImageName(), token);
-
         Map<String, String> staticConfig = new HashMap<>();
+        Integer hostPort = null;
         if (cfg.getOptionalValue("arcrun.worker.public-url", String.class).isEmpty()) {
-            int port = launchMode.isTest()
+            hostPort = launchMode.isTest()
                     ? cfg.getOptionalValue("quarkus.http.test-port", Integer.class).orElse(8081)
                     : cfg.getOptionalValue("quarkus.http.port", Integer.class).orElse(8080);
-            staticConfig.put("arcrun.worker.public-url", "http://" + ArcRunContainers.HOST_ALIAS + ":" + port);
+            if (hostPort == 0) {
+                LOG.warn("random HTTP port: ArcRun Dev Services cannot forward it; set arcrun.worker.public-url");
+                hostPort = null;
+            } else {
+                staticConfig.put("arcrun.worker.public-url", "http://" + ArcRunContainers.HOST_ALIAS + ":" + hostPort);
+            }
         }
+        ServiceConfig service = new ServiceConfig(ds.imageName(), ds.postgresImageName(), token, hostPort);
 
         devServices.produce(DevServicesResultBuildItem.<ArcRunContainers> owned()
                 .feature(ArcRunProcessor.FEATURE)
                 .serviceName("arcrun")
                 .description("ArcRun (" + ds.imageName() + ") with PostgreSQL")
                 .serviceConfig(service)
-                .startable(() -> new ArcRunContainers(service.image(), service.postgresImage(), service.token()))
+                .startable(() -> new ArcRunContainers(service.image(), service.postgresImage(), service.token(),
+                        service.hostPort()))
                 .configProvider(Map.of("arcrun.url", ArcRunContainers::getConnectionInfo))
                 .config(staticConfig)
                 .build());

@@ -11,7 +11,7 @@
 
     <name>ArcRun Java SDK (parent)</name>
     <description>Java client, worker toolkit and Quarkus extension for the ArcRun API</description>
-    <url>https://github.com/tinyest-org/ArcRun</url>
+    <url>https://github.com/blumana-org/ArcRun</url>
 
     <modules>
         <module>arcrun-client</module>
@@ -33,15 +33,15 @@
     </properties>
 
     <scm>
-        <connection>scm:git:https://github.com/tinyest-org/ArcRun.git</connection>
-        <url>https://github.com/tinyest-org/ArcRun</url>
+        <connection>scm:git:https://github.com/blumana-org/ArcRun.git</connection>
+        <url>https://github.com/blumana-org/ArcRun</url>
     </scm>
 
     <distributionManagement>
         <repository>
             <id>github</id>
             <name>GitHub Packages</name>
-            <url>https://maven.pkg.github.com/tinyest-org/ArcRun</url>
+            <url>https://maven.pkg.github.com/blumana-org/ArcRun</url>
         </repository>
     </distributionManagement>
 
