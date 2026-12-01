@@ -1,0 +1,12 @@
+name: "ArcRun"
+description: "Client and worker for the ArcRun task orchestrator: inject ArcRunClient, annotate @ArcRunTask handlers, get Dev Services."
+metadata:
+  keywords:
+    - "arcrun"
+    - "orchestration"
+    - "dag"
+    - "webhook"
+  categories:
+    - "integration"
+  status: "preview"
+  guide: "https://github.com/tinyest-org/ArcRun/tree/master/sdk-java"
