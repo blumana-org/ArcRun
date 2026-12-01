@@ -36,7 +36,8 @@ Before inserting tasks, the transaction collects the applicable dedupe advisory 
 |-----------|--------------------|
 | Task creation | Tasks, actions, dependency links, optional batch identity and completion actions |
 | Scheduling claim | Pending → Claimed transition and all rule reservations |
-| Successful start | Claimed → Running transition, start execution result, and a valid cancel action returned by the receiver |
+| Successful start | Claimed → Running or AwaitingStartAck transition, start execution result, and a valid cancel action returned by the receiver |
+| Explicit start ACK | Move a dispatched Claimed or AwaitingStartAck task to Running and set its start time once |
 | Terminal transition | Final status, dependency propagation, rule release, batch progress, and queued notifications |
 | Counter flush | Counter increments, activity timestamp, and reduced capacity reservations |
 | Notification completion | Removal from the queue and insertion into delivery history |

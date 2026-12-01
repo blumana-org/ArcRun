@@ -17,6 +17,7 @@ pub enum StatusKind {
     Waiting,
     Pending,
     Claimed,
+    AwaitingStartAck,
     Running,
     Failure,
     Success,
@@ -133,6 +134,8 @@ pub struct Dependency {
 /// Input DTO for creating a new task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewTaskDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_start_ack: Option<bool>,
     pub id: String,
     pub name: String,
     pub kind: String,
@@ -182,6 +185,8 @@ pub struct BasicTaskDto {
 /// Full task representation returned by GET /task/{id}.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskDto {
+    #[serde(default)]
+    pub require_start_ack: bool,
     pub id: uuid::Uuid,
     pub name: String,
     pub kind: String,
@@ -283,6 +288,8 @@ pub struct BatchStatusCounts {
     pub waiting: i64,
     pub pending: i64,
     pub claimed: i64,
+    #[serde(default)]
+    pub awaiting_start_ack: i64,
     pub running: i64,
     pub success: i64,
     pub failure: i64,
@@ -362,6 +369,8 @@ pub struct ReadyResponse {
 /// to send it; for the legacy bare-array form use [`Client::create_tasks`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateTaskBatchDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_start_ack: Option<bool>,
     pub tasks: Vec<NewTaskDto>,
     /// Webhook actions fired exactly once when the last task of the batch becomes terminal.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -379,10 +388,16 @@ impl CreateTaskBatchDto {
     pub fn new(tasks: Vec<NewTaskDto>) -> Self {
         Self {
             tasks,
+            require_start_ack: None,
             on_batch_complete: None,
             scope: None,
             metadata: None,
         }
+    }
+
+    pub fn require_start_ack(mut self, required: bool) -> Self {
+        self.require_start_ack = Some(required);
+        self
     }
 
     /// Attach a business-level scope label to the batch.
@@ -423,6 +438,7 @@ pub struct CreateBatchResult {
 
 /// Builder for constructing `NewTaskDto` ergonomically.
 pub struct TaskBuilder {
+    require_start_ack: Option<bool>,
     id: String,
     name: String,
     kind: String,
@@ -451,6 +467,7 @@ impl TaskBuilder {
             id: id.into(),
             name: name.into(),
             kind: kind.into(),
+            require_start_ack: None,
             on_start,
             timeout: None,
             metadata: None,
@@ -463,6 +480,11 @@ impl TaskBuilder {
             dead_end_barrier: None,
             priority: None,
         }
+    }
+
+    pub fn require_start_ack(mut self, required: bool) -> Self {
+        self.require_start_ack = Some(required);
+        self
     }
 
     pub fn timeout(mut self, timeout: i32) -> Self {
@@ -530,6 +552,7 @@ impl TaskBuilder {
             metadata: self.metadata,
             dedupe_strategy: self.dedupe_strategy,
             rules: self.rules,
+            require_start_ack: self.require_start_ack,
             on_start: self.on_start,
             dependencies: self.dependencies,
             expected_count: self.expected_count,

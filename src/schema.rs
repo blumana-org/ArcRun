@@ -100,6 +100,8 @@ diesel::table! {
         priority -> Int4,
         claimed_slot_keys -> Nullable<Array<Text>>,
         capacity_charge -> Nullable<Int4>,
+        require_start_ack -> Bool,
+        start_ack_deadline -> Nullable<Timestamptz>,
     }
 }
 
@@ -131,6 +133,8 @@ diesel::table! {
         claimed_slot_keys -> Nullable<Array<Text>>,
         capacity_charge -> Nullable<Int4>,
         archived_at -> Timestamptz,
+        require_start_ack -> Bool,
+        start_ack_deadline -> Nullable<Timestamptz>,
     }
 }
 

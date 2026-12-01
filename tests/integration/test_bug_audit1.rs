@@ -290,7 +290,7 @@ async fn test_bug4_update_rejects_invalid_status_transitions() {
         .await
         .unwrap();
 
-    for invalid_status in &["Running", "Pending", "Waiting"] {
+    for invalid_status in &["AwaitingStartAck", "Pending", "Waiting"] {
         let req = actix_web::test::TestRequest::patch()
             .uri(&format!("/task/{}", task_id))
             .set_json(json!({"status": invalid_status}))

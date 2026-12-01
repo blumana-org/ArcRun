@@ -129,3 +129,7 @@ A hostname allowlist entry trusts every address to which that name resolves. A C
 The timeout worker checks every second, counter updates flush every 100 ms, and each webhook HTTP request has a 10-second timeout. These values are not exposed as environment variables.
 
 Startup warns when `WORKER_CLAIM_TIMEOUT_SECS` is below 10 seconds, or when `WEBHOOK_DELIVERY_LEASE_SECS` is below `(MAX_ACTIONS_PER_TASK + 1) * 10` seconds (210 seconds with the defaults). These warnings do not reject startup. Lease fencing protects database marks from stale workers; it does not prevent duplicate HTTP requests after a lease expires.
+
+## Enabling start acknowledgments
+
+Deploy the migration and the server version that understands `AwaitingStartAck` on every replica before submitting tasks with `require_start_ack`. Update receivers to send the start callback before enabling the option on their tasks or batch.

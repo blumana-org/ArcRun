@@ -39,9 +39,9 @@ pub async fn list_task(
     patch,
     path = "/task/{task_id}",
     summary = "Update task status (synchronous)",
-    description = "Update a Running or Claimed task's status to `Success` or `Failure`. This is the primary way external systems report task completion after receiving the `on_start` webhook.
+    description = "Confirm execution with a status-only `Running` PATCH on a task requiring a start ACK, or report its `Success` or `Failure`. This is the primary way external systems report task completion after receiving the `on_start` webhook.
 
-**Only `Success` and `Failure` are valid target statuses.** Setting `Failure` requires a `failure_reason`.
+A start ACK is idempotent and sets `started_at` on first receipt. Completion before the ACK sets `started_at` and `ended_at` to the same timestamp. Setting `Failure` requires a `failure_reason`.
 
 This endpoint commits the status change, dependency propagation, and end-notification enqueue in one transaction. The delivery loop sends `on_success`/`on_failure` webhooks asynchronously. For high-throughput counter updates, use `PUT /task/{task_id}` instead.
 
@@ -51,12 +51,12 @@ This endpoint commits the status change, dependency propagation, and end-notific
 
 The `task_id` is the UUID returned by `POST /task`, also available from the `?handle=` query parameter passed to your webhook.",
     params(("task_id" = Uuid, Path, description = "The UUID of the task to update (returned by POST /task or from the ?handle= webhook query param)")),
-    request_body(content = dtos::UpdateTaskDto, description = "Fields to update. Set `status` to `Success` or `Failure`. When setting `Failure`, `failure_reason` is required. `metadata` fully replaces the stored value (not merged)."),
+    request_body(content = dtos::UpdateTaskDto, description = "Fields to update. Send `Running` alone for a start ACK, or set `status` to `Success` or `Failure`. When setting `Failure`, `failure_reason` is required. `metadata` fully replaces the stored value (not merged)."),
     responses(
         (status = 200, description = "Task updated, OR an idempotent no-op because the task already holds the requested status. Webhooks/propagation run only on a real transition."),
         (status = 400, description = "Validation failed (invalid status transition, missing failure_reason, etc.)"),
         (status = 404, description = "Task not found"),
-        (status = 409, description = "Task exists but is neither Running nor Claimed (and not already the requested status); body includes `current_status`"),
+        (status = 409, description = "The current task state or ACK policy prevents this transition; body includes `current_status`"),
     ),
     tag = "tasks"
 )]
@@ -73,6 +73,7 @@ pub async fn update_task(
 
     let mut conn = state.conn().await?;
 
+    let is_start_ack = form.status == Some(crate::models::StatusKind::Running);
     let result = db_operation::update_running_task(
         &mut conn,
         *task_id,
@@ -82,6 +83,9 @@ pub async fn update_task(
     .await
     .map_err(ApiError::from)?;
     Ok(match result {
+        db_operation::UpdateTaskResult::Updated if is_start_ack => {
+            HttpResponse::Ok().body("Start acknowledged")
+        }
         db_operation::UpdateTaskResult::Updated => {
             // B4: a real transition just committed — its end/failure outbox rows are
             // pending (nudge delivery) and its propagation may have moved children to
@@ -105,7 +109,7 @@ pub async fn update_task(
         // the current status so a client can tell "already applied" from "wrong id".
         db_operation::UpdateTaskResult::Conflict(current) => {
             HttpResponse::Conflict().json(serde_json::json!({
-                "error": "Task is not in a Running state",
+                "error": "Task cannot accept the requested transition",
                 "current_status": current
             }))
         }
@@ -213,7 +217,7 @@ pub async fn batch_task_updater(
 **Validation:** The entire batch is validated before any inserts. Circular dependencies, invalid webhook URLs, empty names/kinds, and SSRF attempts are rejected with 400.
 
 **Transaction:** All tasks are created in a single database transaction — either all succeed or none are created.",
-    request_body(content = dtos::CreateTaskBody, description = "Either a bare array of tasks `[NewTaskDto, …]`, or an object `{ \"tasks\": [NewTaskDto, …], \"on_batch_complete\": [NewActionDto, …] }`. Order matters: a task can only depend on tasks defined earlier in the array. `scope` and `metadata` can attach batch identity. `on_batch_complete` enqueues one event when all inserted tasks are terminal; HTTP delivery may repeat."),
+    request_body(content = dtos::CreateTaskBody, description = "Either a bare array of tasks `[NewTaskDto, …]`, or an object `{ \"tasks\": [NewTaskDto, …], \"on_batch_complete\": [NewActionDto, …] }`. Order matters: a task can only depend on tasks defined earlier in the array. `require_start_ack` on the batch supplies the default for its tasks. `scope` and `metadata` can attach batch identity. `on_batch_complete` enqueues one event when all inserted tasks are terminal; HTTP delivery may repeat."),
     responses(
         (status = 201, description = "Tasks created successfully. Response body is the array of created tasks with their server-assigned UUIDs. The `X-Batch-ID` header contains the batch UUID.", body = Vec<dtos::BasicTaskDto>),
         (status = 204, description = "All tasks were deduplicated — nothing was created. The `X-Batch-ID` header is still returned."),
@@ -380,9 +384,9 @@ pub async fn add_task(
     summary = "Cancel a task",
     description = "Cancel a task and propagate cancellation to its dependents. The task is set to `Canceled` status, which behaves like `Failure` for dependency propagation — children with `requires_success=true` will also be marked as `Failure` recursively.
 
-For Claimed/Running tasks, cancel notifications are queued transactionally. Registered `Cancel` actions (returned by the `on_start` webhook response) are delivered asynchronously.
+For Claimed/AwaitingStartAck/Running tasks, cancel notifications are queued transactionally. Registered `Cancel` actions (returned by the `on_start` webhook response) are delivered asynchronously.
 
-Only tasks in `Pending`, `Waiting`, `Paused`, `Claimed`, or `Running` status can be canceled. Terminal tasks (`Success`/`Failure`/`Canceled`) cannot.",
+Only tasks in `Pending`, `Waiting`, `Paused`, `Claimed`, `AwaitingStartAck`, or `Running` status can be canceled. Terminal tasks (`Success`/`Failure`/`Canceled`) cannot.",
     params(("task_id" = Uuid, Path, description = "The UUID of the task to cancel")),
     responses(
         (status = 200, description = "Task canceled and propagation completed"),

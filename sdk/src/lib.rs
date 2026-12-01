@@ -435,6 +435,15 @@ impl TaskHandle {
         &self.url
     }
 
+    /// Confirm that the receiver has started executing the task. Safe to retry.
+    pub async fn ack_start(&self) -> Result<()> {
+        self.update(UpdateTaskDto {
+            status: Some(StatusKind::Running),
+            ..Default::default()
+        })
+        .await
+    }
+
     /// Mark the task as succeeded (PATCH with status=Success).
     pub async fn succeed(&self) -> Result<()> {
         self.update(UpdateTaskDto {

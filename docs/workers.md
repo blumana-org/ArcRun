@@ -25,7 +25,7 @@ For each eligible task, the scheduler:
 2. Immediately dispatches it into an available execution slot. Excess work remains Pending, without reserved rule slots or claim-timeout heartbeats.
 3. Creates or claims the start-execution record and rechecks that the task is still Claimed.
 4. Calls `on_start` without holding a pool connection.
-5. Records the result. A successful start persists any valid cancel action and changes the task to Running if it is still Claimed. A failed start fails the task and propagates the result.
+5. Records the result. A successful start persists any valid cancel action and moves a still-Claimed task to AwaitingStartAck when an explicit ACK is required, or Running otherwise. A failed start fails the task and propagates the result.
 
 The Claimed state includes the HTTP call. A receiver may report completion during this state; the later start-result transaction does not overwrite that terminal state.
 
@@ -41,7 +41,7 @@ Concurrency rules reserve one unit. Capacity rules reserve the task's remaining 
 
 Claims verify that the rules still match the scheduler's snapshot. If a batch-rules edit wins the race, the claim rolls back all reservations and a later scan evaluates the new rules. The batch fast path likewise checks that each task still has no rules.
 
-Only tasks admitted through a rule key occupy that key's reservations. Matching tasks without the rule do not count. The consumed keys and capacity charge are stored on each task and released when it leaves Claimed/Running, including requeue after a stale claim.
+Only tasks admitted through a rule key occupy that key's reservations. Matching tasks without the rule do not count. The consumed keys and capacity charge are stored on each task and released when it leaves Claimed/AwaitingStartAck/Running, including requeue after a stale claim.
 
 Counter flushes reduce capacity reservations as work completes. Direct PATCH updates do not adjust capacity reservations mid-run. A capacity charge only decreases until it is released, even if `expected_count` is later increased.
 
@@ -75,7 +75,7 @@ candidate rows read. Cache hits have separate Concurrency and Capacity counters.
 
 Each iteration first requeues stale Claimed tasks whose activity timestamp is older than `WORKER_CLAIM_TIMEOUT_SECS`. Requeue releases their reservations and makes them Pending again.
 
-The worker then finds Running tasks whose `last_updated` exceeds their task-specific timeout. It locks each candidate's complete possible downward write set in UUID order with `SKIP LOCKED`, and verifies both that every required row was acquired and that the locked root is still inactive. A busy descendant defers the entire timeout without state changes; a later pass recomputes the set and rechecks inactivity. A committed timeout includes Failure with reason `Timeout`, dependency propagation, reservation release, and failure-notification enqueue. Batch/slot writes can still wait after task acquisition.
+The worker also expires AwaitingStartAck tasks at their persisted deadline with reason `Start ACK timeout`, using the same cascade and slot-release transaction. It then finds Running tasks whose `last_updated` exceeds their task-specific timeout. It locks each candidate's complete possible downward write set in UUID order with `SKIP LOCKED`, and verifies both that every required row was acquired and that the locked root is still inactive. A busy descendant defers the entire timeout without state changes; a later pass recomputes the set and rechecks inactivity. A committed timeout includes Failure with reason `Timeout`, dependency propagation, reservation release, and failure-notification enqueue. Batch/slot writes can still wait after task acquisition.
 
 Timed-out tasks are processed oldest first, in passes of at most `WORKER_TIMEOUT_BATCH_SIZE`. An iteration drains at most 50 full passes before yielding, and stops early when a pass commits no timeout. This avoids repeatedly traversing the same busy closures within one iteration. A busy oldest prefix can defer later candidates; there is no fixed timeout-processing deadline under contention.
 

@@ -74,6 +74,8 @@ fn task_for_claim(id: uuid::Uuid, kind: &str, metadata: serde_json::Value, rules
         priority: 0,
         claimed_slot_keys: None,
         capacity_charge: None,
+        require_start_ack: false,
+        start_ack_deadline: None,
     }
 }
 

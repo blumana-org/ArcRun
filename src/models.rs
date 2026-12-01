@@ -46,6 +46,8 @@ pub struct Task {
     /// is mutable while Running), and NULLed on release. `None` = holds no capacity
     /// charge (never claimed through a Capacity rule, or already released).
     pub capacity_charge: Option<i32>,
+    pub require_start_ack: bool,
+    pub start_ack_deadline: Option<chrono::DateTime<Utc>>,
 }
 
 /// A terminal task that the retention loop moved out of the hot `task` table into
@@ -83,6 +85,8 @@ pub struct TaskArchive {
     pub capacity_charge: Option<i32>,
     /// When the retention loop archived this task.
     pub archived_at: chrono::DateTime<Utc>,
+    pub require_start_ack: bool,
+    pub start_ack_deadline: Option<chrono::DateTime<Utc>>,
 }
 
 impl From<TaskArchive> for Task {
@@ -113,6 +117,8 @@ impl From<TaskArchive> for Task {
             priority: a.priority,
             claimed_slot_keys: a.claimed_slot_keys,
             capacity_charge: a.capacity_charge,
+            require_start_ack: a.require_start_ack,
+            start_ack_deadline: a.start_ack_deadline,
         }
     }
 }
@@ -153,6 +159,7 @@ pub struct NewTask {
     pub expected_count: Option<i32>,
     pub dead_end_barrier: bool,
     pub priority: i32,
+    pub require_start_ack: bool,
 }
 
 /// Link represents a dependency between two tasks (parent -> child).
@@ -355,7 +362,8 @@ pub struct WebhookOutbox {
 /// Valid transitions:
 /// - Waiting -> Pending (automatic, when all dependencies are met)
 /// - Pending -> Claimed (automatic, when worker claims the task)
-/// - Claimed -> Running (automatic, after on_start webhook succeeds)
+/// - Claimed -> Running (automatic by default) or AwaitingStartAck (after acceptance)
+/// - AwaitingStartAck / dispatched Claimed -> Running (explicit start ACK)
 /// - Running -> Success (via PATCH API)
 /// - Running -> Failure (via PATCH API, timeout, or parent failure propagation)
 /// - Any active state -> Canceled (via DELETE API)
@@ -380,6 +388,8 @@ pub enum StatusKind {
     Pending,
     /// Claimed by a worker but not yet started (on_start not completed).
     Claimed,
+    /// Start webhook accepted. The receiver has yet to confirm execution.
+    AwaitingStartAck,
     /// Currently executing. The on_start webhook has been called. Waiting for external completion.
     Running,
     /// Failed. Set via API, by timeout, or by parent failure propagation.

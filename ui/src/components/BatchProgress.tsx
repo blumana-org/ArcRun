@@ -14,6 +14,7 @@ export default function BatchProgress(props: Props) {
     let failure = 0;
     let canceled = 0;
     let running = 0;
+    let awaitingAck = 0;
     let pending = 0;
 
     for (const t of props.tasks) {
@@ -31,6 +32,9 @@ export default function BatchProgress(props: Props) {
         case 'Claimed':
           running++;
           break;
+        case 'AwaitingStartAck':
+          awaitingAck++;
+          break;
         case 'Pending':
           pending++;
           break;
@@ -41,7 +45,7 @@ export default function BatchProgress(props: Props) {
     const completed = success + failure + canceled;
     const pct = Math.round((completed / total) * 100);
 
-    return { total, success, failure, canceled, running, pending, pct };
+    return { total, success, failure, canceled, running, awaitingAck, pending, pct };
   };
 
   return (
@@ -64,6 +68,10 @@ export default function BatchProgress(props: Props) {
             <div
               class="h-full bg-blue-500 transition-all duration-500"
               style={{ width: `${(s().running / s().total) * 100}%` }}
+            />
+            <div
+              class="h-full bg-cyan-500 transition-all duration-500"
+              style={{ width: `${(s().awaitingAck / s().total) * 100}%` }}
             />
             <div
               class="h-full bg-amber-500 transition-all duration-500"

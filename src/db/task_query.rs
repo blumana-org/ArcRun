@@ -61,20 +61,14 @@ pub(crate) async fn find_timed_out_tasks<'a>(
     conn: &mut Conn<'a>,
     limit: i64,
 ) -> Result<Vec<uuid::Uuid>, DbError> {
-    use {
-        crate::schema::task::dsl::*,
-        diesel::{dsl::now, pg::data_types::PgInterval},
-    };
+    use crate::schema::task::dsl::*;
     let ids = task
-        .filter(
-            status
-                .eq(models::StatusKind::Running)
-                .and(started_at.is_not_null())
-                .and(last_updated.lt(now.into_sql::<sql_types::Timestamptz>()
-                    - (PgInterval::from_microseconds(1_000_000).into_sql::<sql_types::Interval>()
-                        * timeout))),
-        )
-        .order(last_updated.asc())
+        .filter(diesel::dsl::sql::<sql_types::Bool>(
+            super::task_locking::TIMED_OUT,
+        ))
+        .order(diesel::dsl::sql::<sql_types::Timestamptz>(
+            "COALESCE(start_ack_deadline, last_updated)",
+        ))
         .limit(limit)
         .select(id)
         .get_results::<uuid::Uuid>(conn)
@@ -93,13 +87,11 @@ pub async fn timeout_task_and_propagate(
     use super::{Transition, prepare_transition, run_in_transaction};
     use crate::schema::task::dsl::*;
     use diesel::dsl::now;
-    const TIMEOUT_REASON: &str = "Timeout";
-
-    run_in_transaction(conn, |conn| {
+    let expired = run_in_transaction(conn, |conn| {
         Box::pin(async move {
             let Some(prepared) = prepare_transition(conn, task_id, Transition::Timeout).await?
             else {
-                return Ok(false);
+                return Ok(None);
             };
 
             // Mark as failed (last_updated intentionally NOT updated —
@@ -108,7 +100,14 @@ pub async fn timeout_task_and_propagate(
                 .set((
                     status.eq(models::StatusKind::Failure),
                     ended_at.eq(now),
-                    failure_reason.eq(TIMEOUT_REASON),
+                    failure_reason.eq(
+                        if prepared.previous_status == models::StatusKind::AwaitingStartAck {
+                            "Start ACK timeout"
+                        } else {
+                            "Timeout"
+                        },
+                    ),
+                    start_ack_deadline.eq(None::<chrono::DateTime<chrono::Utc>>),
                 ))
                 .execute(conn)
                 .await?;
@@ -159,10 +158,14 @@ pub async fn timeout_task_and_propagate(
             // were Waiting/Paused ⇒ NULL keys ⇒ no-op.
             crate::db_operation::release_slots_for_tasks(conn, &terminal_ids).await?;
 
-            Ok(true)
+            Ok(Some(prepared.previous_status))
         })
     })
-    .await
+    .await?;
+    if let Some(previous) = expired {
+        crate::metrics::record_status_transition(&format!("{previous:?}"), "Failure");
+    }
+    Ok(expired.is_some())
 }
 
 /// Requeue Claimed tasks that never started within the claim timeout.

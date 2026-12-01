@@ -36,6 +36,79 @@ pub enum UpdateTaskResult {
     Conflict(StatusKind),
 }
 
+/// An early callback is eligible as soon as the start worker owns its delivery.
+const START_DISPATCHED: &str = "EXISTS (SELECT 1 FROM webhook_execution w
+    WHERE w.task_id = task.id AND w.trigger = 'start'
+      AND (w.status = 'pending' OR (w.status = 'success'
+           AND w.updated_at + task.timeout * interval '1 second' > clock_timestamp())))";
+const AWAITING_ACK: &str =
+    "(status = 'awaiting_start_ack' AND start_ack_deadline > clock_timestamp())";
+
+#[allow(
+    clippy::redundant_field_names,
+    reason = "Diesel QueryableByName emits explicit field initializers"
+)]
+async fn acknowledge_start(
+    conn: &mut Conn<'_>,
+    task_id: Uuid,
+) -> Result<UpdateTaskResult, DbError> {
+    use crate::schema::{task::dsl as t, task_archive::dsl as archive};
+    use diesel::sql_types::{Text, Timestamptz};
+    #[derive(QueryableByName)]
+    struct Ack {
+        #[diesel(sql_type = crate::schema::sql_types::StatusKind)]
+        previous_status: StatusKind,
+        #[diesel(sql_type = Text)]
+        kind: String,
+        #[diesel(sql_type = Timestamptz)]
+        created_at: chrono::DateTime<chrono::Utc>,
+        #[diesel(sql_type = Timestamptz)]
+        started_at: chrono::DateTime<chrono::Utc>,
+    }
+    let ack = diesel::sql_query(format!(
+        "WITH eligible AS (
+             SELECT id, status FROM task WHERE id = $1 AND require_start_ack
+             AND ({AWAITING_ACK}
+                  OR (status = 'claimed' AND {START_DISPATCHED}))
+             FOR UPDATE
+         )
+         UPDATE task SET status = 'running', started_at = statement_timestamp(),
+             last_updated = statement_timestamp(), start_ack_deadline = NULL
+         FROM eligible WHERE task.id = eligible.id
+         RETURNING eligible.status AS previous_status, task.kind, task.created_at, task.started_at"
+    ))
+    .bind::<diesel::sql_types::Uuid, _>(task_id)
+    .get_result::<Ack>(conn)
+    .await
+    .optional()?;
+    if let Some(ack) = ack {
+        metrics::record_status_transition(&format!("{:?}", ack.previous_status), "Running");
+        metrics::record_task_wait(
+            &ack.kind,
+            (ack.started_at - ack.created_at).num_milliseconds().max(0) as f64 / 1000.0,
+        );
+        return Ok(UpdateTaskResult::Updated);
+    }
+    let current = t::task
+        .find(task_id)
+        .select((t::status, t::require_start_ack))
+        .first::<(StatusKind, bool)>(conn)
+        .await
+        .optional()?;
+    Ok(match current {
+        None => archive::task_archive
+            .find(task_id)
+            .select(archive::status)
+            .first::<StatusKind>(conn)
+            .await
+            .optional()?
+            .map(UpdateTaskResult::Conflict)
+            .unwrap_or(UpdateTaskResult::NotFound),
+        Some((StatusKind::Running, true)) => UpdateTaskResult::AlreadyInRequestedState,
+        Some((status, _)) => UpdateTaskResult::Conflict(status),
+    })
+}
+
 #[tracing::instrument(name = "update_running_task", level = "debug", skip(conn, dto), fields(task_id = %task_id))]
 pub async fn update_running_task<'a>(
     conn: &mut Conn<'a>,
@@ -44,7 +117,14 @@ pub async fn update_running_task<'a>(
     dead_end_enabled: bool,
 ) -> Result<UpdateTaskResult, DbError> {
     use crate::schema::task::dsl::*;
+    use diesel::{
+        dsl::sql,
+        sql_types::{Bool, Nullable, Timestamptz},
+    };
     use tracing::Instrument;
+    if dto.status == Some(StatusKind::Running) {
+        return acknowledge_start(conn, task_id).await;
+    }
     let s = dto.status;
     let final_status_clone = dto.status;
 
@@ -57,7 +137,7 @@ pub async fn update_running_task<'a>(
         // transaction, so "API response = durable state" holds and a crash after
         // commit cannot lose the notifications. Actual HTTP delivery is async via
         // the delivery loop.
-        let (rows, _cascade_failed, _ancestors) = run_in_transaction(conn, |conn| {
+        let (rows, previous) = run_in_transaction(conn, |conn| {
             Box::pin(async move {
                 let Some(prepared) = prepare_transition(
                     conn,
@@ -68,43 +148,48 @@ pub async fn update_running_task<'a>(
                 )
                 .await?
                 else {
-                    return Ok((0, Vec::new(), Vec::new()));
+                    return Ok((0, None));
                 };
-                // Accept both Running and Claimed states to avoid a race condition
-                // where the on_start webhook target PATCHes the task before the
-                // worker loop transitions it from Claimed to Running.
-                let res = diesel::update(
-                    task.filter(
-                        id.eq(task_id).and(
-                            status
-                                .eq(models::StatusKind::Running)
-                                .or(status.eq(models::StatusKind::Claimed)),
-                        ),
-                    ),
-                )
-                .set((
-                    last_updated.eq(diesel::dsl::now),
-                    dto.new_success.map(|e| success.eq(success + e)),
-                    dto.new_failures.map(|e| failures.eq(failures + e)),
-                    s.filter(|e| {
-                        e == &models::StatusKind::Success || e == &models::StatusKind::Failure
-                    })
-                    .map(|_| ended_at.eq(diesel::dsl::now)),
-                    dto.metadata.map(|m| metadata.eq(m)),
-                    dto.status.as_ref().map(|m| status.eq(m)),
-                    dto.failure_reason.map(|m| failure_reason.eq(m)),
-                    dto.expected_count.map(|c| expected_count.eq(c)),
-                    dto.priority.map(|p| priority.eq(p)),
-                ))
-                .execute(conn)
-                .await?;
+                // Some receivers finish inside on_start. Read started_at in the
+                // guarded UPDATE so a concurrent ACK always keeps its timestamp.
+                let can_finish =
+                    status
+                        .eq(StatusKind::Running)
+                        .or(sql::<Bool>(AWAITING_ACK))
+                        .or(status.eq(StatusKind::Claimed).and(
+                            require_start_ack
+                                .eq(false)
+                                .or(sql::<Bool>(START_DISPATCHED)),
+                        ));
+                let start_time = sql::<Nullable<Timestamptz>>(
+                    "CASE WHEN require_start_ack THEN COALESCE(started_at, statement_timestamp())
+                          ELSE started_at END",
+                );
+                let finish_time = sql::<Nullable<Timestamptz>>(
+                    "CASE WHEN require_start_ack THEN GREATEST(statement_timestamp(), started_at)
+                          ELSE now() END",
+                );
+                let res = diesel::update(task.filter(id.eq(task_id).and(can_finish)))
+                    .set((
+                        last_updated.eq(diesel::dsl::now),
+                        start_ack_deadline.eq(None::<chrono::DateTime<chrono::Utc>>),
+                        started_at.eq(start_time),
+                        dto.new_success.map(|e| success.eq(success + e)),
+                        dto.new_failures.map(|e| failures.eq(failures + e)),
+                        ended_at.eq(finish_time),
+                        dto.metadata.map(|m| metadata.eq(m)),
+                        dto.status.as_ref().map(|m| status.eq(m)),
+                        dto.failure_reason.map(|m| failure_reason.eq(m)),
+                        dto.expected_count.map(|c| expected_count.eq(c)),
+                        dto.priority.map(|p| priority.eq(p)),
+                    ))
+                    .execute(conn)
+                    .await?;
 
-                let mut cascade = Vec::new();
-                let mut ancestors = Vec::new();
                 if res == 1
                     && let Some(ref final_status) = dto.status
                 {
-                    cascade = workers::propagate_to_children(
+                    let cascade = workers::propagate_to_children(
                         &task_id,
                         final_status,
                         prepared.children,
@@ -113,11 +198,13 @@ pub async fn update_running_task<'a>(
                     .await?;
 
                     // Dead-end ancestor cancellation
-                    if dead_end_enabled {
+                    let ancestors = if dead_end_enabled {
                         let mut terminal_ids = vec![task_id];
                         terminal_ids.extend_from_slice(&cascade);
-                        ancestors = workers::cancel_dead_end_ancestors(&terminal_ids, conn).await?;
-                    }
+                        workers::cancel_dead_end_ancestors(&terminal_ids, conn).await?
+                    } else {
+                        Vec::new()
+                    };
 
                     // Enqueue outbox rows for end + cascade + dead-end ancestors
                     // (inside the tx, no reqwest in the call path).
@@ -151,11 +238,19 @@ pub async fn update_running_task<'a>(
                     release_slots_for_tasks(conn, &terminal_ids).await?;
                 }
 
-                Ok((res, cascade, ancestors))
+                Ok((res, Some(prepared.previous_status)))
             })
         })
         .instrument(tracing::info_span!("tx_update_and_propagate"))
         .await?;
+        if rows == 1
+            && let (Some(from), Some(to)) = (previous, s)
+        {
+            metrics::record_status_transition(
+                &format!("{from:?}"),
+                &format!("{to:?}").to_lowercase(),
+            );
+        }
         rows
     } else {
         // Counter-only update: no transaction needed, autocommit for minimal row lock
@@ -164,7 +259,8 @@ pub async fn update_running_task<'a>(
                 id.eq(task_id).and(
                     status
                         .eq(models::StatusKind::Running)
-                        .or(status.eq(models::StatusKind::Claimed)),
+                        .or(status.eq(StatusKind::AwaitingStartAck))
+                        .or(status.eq(StatusKind::Claimed)),
                 ),
             ),
         )
@@ -179,25 +275,6 @@ pub async fn update_running_task<'a>(
         .execute(conn)
         .await?
     };
-
-    // After commit: record metrics only. Webhook notifications were enqueued into
-    // the outbox inside the transaction above and are delivered async by the
-    // delivery loop (Lot 2) — no reqwest in this call path.
-    if let Some(ref final_status) = final_status_clone {
-        if res == 1 {
-            let outcome = match final_status {
-                models::StatusKind::Success => "success",
-                models::StatusKind::Failure => "failure",
-                _ => "other",
-            };
-            metrics::record_status_transition("Running", outcome);
-        } else {
-            log::warn!(
-                "update_running_task: task {} was not in Running/Claimed state, skipping outbox/propagation",
-                task_id
-            );
-        }
-    }
 
     if res == 1 {
         return Ok(UpdateTaskResult::Updated);
@@ -289,9 +366,9 @@ pub(crate) async fn mark_task_failed<'a>(
     let updated = diesel::update(
         task.filter(
             id.eq(task_id).and(
-                status
+                status.eq(StatusKind::Claimed).or(status
                     .eq(StatusKind::Running)
-                    .or(status.eq(StatusKind::Claimed)),
+                    .and(require_start_ack.eq(false))),
             ),
         ),
     )
@@ -387,6 +464,7 @@ pub struct StopBatchResult {
     pub canceled_waiting: i64,
     pub canceled_pending: i64,
     pub canceled_claimed: i64,
+    pub canceled_awaiting_start_ack: i64,
     /// IDs of formerly-Running tasks (need cancel webhooks fired).
     pub canceled_running_ids: Vec<uuid::Uuid>,
     pub canceled_paused: i64,
@@ -421,6 +499,7 @@ pub(crate) async fn stop_batch<'a>(
         () => {
             (
                 dsl::status.eq(StatusKind::Canceled),
+                dsl::start_ack_deadline.eq(None::<chrono::DateTime<chrono::Utc>>),
                 dsl::failure_reason.eq("Batch stopped"),
                 dsl::ended_at.eq(diesel::dsl::now),
                 dsl::last_updated.eq(diesel::dsl::now),
@@ -514,6 +593,18 @@ pub(crate) async fn stop_batch<'a>(
             .await?;
             let canceled_claimed = canceled_claimed_ids.len() as i64;
 
+            let awaiting_ids: Vec<Uuid> = diesel::update(
+                dsl::task.filter(
+                    dsl::batch_id
+                        .eq(batch_id)
+                        .and(dsl::status.eq(StatusKind::AwaitingStartAck)),
+                ),
+            )
+            .set(cancel_set!())
+            .returning(dsl::id)
+            .get_results(conn)
+            .await?;
+
             // Cancel Running tasks (return their IDs for cancel webhook firing)
             let canceled_running_ids: Vec<uuid::Uuid> = diesel::update(
                 dsl::task.filter(
@@ -534,6 +625,7 @@ pub(crate) async fn stop_batch<'a>(
             for rid in canceled_running_ids
                 .iter()
                 .chain(canceled_claimed_ids.iter())
+                .chain(&awaiting_ids)
             {
                 crate::workers::enqueue_cancel_outbox(rid, conn).await?;
             }
@@ -549,12 +641,14 @@ pub(crate) async fn stop_batch<'a>(
             // claimed). The `claimed_slot_keys IS NOT NULL` gate makes this exact.
             let mut released_ids = canceled_running_ids.clone();
             released_ids.extend_from_slice(&canceled_claimed_ids);
+            released_ids.extend_from_slice(&awaiting_ids);
             release_slots_for_tasks(conn, &released_ids).await?;
 
             Ok(StopBatchResult {
                 canceled_waiting,
                 canceled_pending,
                 canceled_claimed,
+                canceled_awaiting_start_ack: awaiting_ids.len() as i64,
                 canceled_running_ids,
                 canceled_paused,
                 already_terminal,

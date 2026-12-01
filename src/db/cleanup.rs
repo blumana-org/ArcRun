@@ -15,7 +15,7 @@ use super::{DbError, run_in_transaction};
 const ARCHIVE_COLUMNS: &str = "id, name, kind, status, timeout, created_at, started_at, \
     last_updated, metadata, ended_at, start_condition, wait_success, wait_finished, \
     success, failures, failure_reason, batch_id, expected_count, dead_end_barrier, \
-    priority, claimed_slot_keys, capacity_charge";
+    priority, claimed_slot_keys, capacity_charge, require_start_ack, start_ack_deadline";
 
 /// Archive terminal tasks (Success/Failure/Canceled) with `ended_at` older than the
 /// retention period (Audit 2, D6). Instead of DELETEing the task rows, this MOVES them

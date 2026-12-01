@@ -41,6 +41,7 @@ pub async fn stop_batch(
     // Record metrics for each canceled task
     let total_canceled = result.canceled_waiting
         + result.canceled_pending
+        + result.canceled_awaiting_start_ack
         + result.canceled_claimed
         + canceled_running
         + result.canceled_paused;
@@ -49,11 +50,12 @@ pub async fn stop_batch(
     }
 
     log::info!(
-        "Batch {} stopped: waiting={}, pending={}, claimed={}, running={}, paused={}, already_terminal={}",
+        "Batch {} stopped: waiting={}, pending={}, claimed={}, awaiting_start_ack={}, running={}, paused={}, already_terminal={}",
         batch_id,
         result.canceled_waiting,
         result.canceled_pending,
         result.canceled_claimed,
+        result.canceled_awaiting_start_ack,
         canceled_running,
         result.canceled_paused,
         result.already_terminal,
@@ -70,6 +72,7 @@ pub async fn stop_batch(
         canceled_waiting: result.canceled_waiting,
         canceled_pending: result.canceled_pending,
         canceled_claimed: result.canceled_claimed,
+        canceled_awaiting_start_ack: result.canceled_awaiting_start_ack,
         canceled_running,
         canceled_paused: result.canceled_paused,
         already_terminal: result.already_terminal,
@@ -111,7 +114,7 @@ pub async fn get_batch_stats(
     patch,
     path = "/batch/{batch_id}/rules",
     summary = "Update batch rules by kind",
-    description = "Update the concurrency/capacity rules for tasks that have not started yet (Waiting, Pending, or Paused) of a given kind in a batch. Claimed/Running tasks keep the rules and slots acquired when they started. Terminal tasks are not modified. Pass an empty rules array to remove all rules.
+    description = "Update the concurrency/capacity rules for tasks that have not started yet (Waiting, Pending, or Paused) of a given kind in a batch. Claimed/AwaitingStartAck/Running tasks keep the rules and slots acquired when they started. Terminal tasks are not modified. Pass an empty rules array to remove all rules.
 
 This is useful when you need to adjust capacity limits or concurrency constraints after a batch has been created — for example, scaling up allowed concurrency mid-run. The `kind` field targets only tasks of that category within the batch.",
     params(("batch_id" = Uuid, Path, description = "The batch UUID (from the X-Batch-ID response header of POST /task)")),

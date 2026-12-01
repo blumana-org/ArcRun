@@ -4,7 +4,7 @@
 //! transaction, before taking any task, batch, notification, or reservation lock.
 
 use crate::{Conn, models::StatusKind};
-use diesel::{dsl::now, pg::data_types::PgInterval, prelude::*, sql_types};
+use diesel::{prelude::*, sql_types};
 use diesel_async::RunQueryDsl;
 use std::sync::LazyLock;
 
@@ -22,12 +22,16 @@ pub(crate) struct PreparedTransition {
     pub(crate) children: Vec<(uuid::Uuid, bool)>,
 }
 
-const LOCK_SQL: &str = r#"
+// Shared by the timeout scan and both eligibility checks around row locking.
+pub(super) const TIMED_OUT: &str = "((status = 'running' AND started_at IS NOT NULL
+    AND last_updated < now() - timeout * interval '1 second')
+    OR (status = 'awaiting_start_ack' AND start_ack_deadline <= now()))";
+
+const LOCK_TEMPLATE: &str = r#"
 WITH RECURSIVE root AS MATERIALIZED (
     SELECT id FROM task
     WHERE id = $1 AND status = ANY($2::status_kind[])
-      AND (NOT $4 OR (started_at IS NOT NULL
-           AND last_updated < now() - timeout * interval '1 second'))
+      AND (NOT $4 OR {timed_out})
 ), failed(id) AS (
     SELECT id FROM root
     UNION
@@ -41,19 +45,20 @@ WITH RECURSIVE root AS MATERIALIZED (
     UNION
     SELECT l.child_id FROM failed f JOIN link l ON l.parent_id = f.id
 ), locked AS MATERIALIZED (
-    SELECT t.id, t.status, t.started_at, t.last_updated, t.timeout
+    SELECT t.id, t.status, t.started_at, t.last_updated, t.timeout, t.start_ack_deadline
     FROM task t WHERE t.id IN (SELECT id FROM touched)
     ORDER BY t.id FOR UPDATE OF t
 )
 SELECT CASE WHEN $4 AND count(*) <> (SELECT count(*) FROM touched) THEN NULL
        ELSE (max(status::text) FILTER (
            WHERE id = $1 AND status = ANY($2::status_kind[])
-             AND (NOT $4 OR (started_at IS NOT NULL
-                  AND last_updated < now() - timeout * interval '1 second'))
+             AND (NOT $4 OR {timed_out})
        ))::status_kind END AS locked_status
 FROM locked
 "#;
 
+static LOCK_SQL: LazyLock<String> =
+    LazyLock::new(|| LOCK_TEMPLATE.replace("{timed_out}", TIMED_OUT));
 static TRY_LOCK_SQL: LazyLock<String> =
     LazyLock::new(|| LOCK_SQL.replace("FOR UPDATE OF t", "FOR UPDATE OF t SKIP LOCKED"));
 
@@ -87,21 +92,32 @@ pub(crate) async fn prepare_transition(
         locked_status: Option<StatusKind>,
     }
     let (statuses, failure, timeout): (&[StatusKind], _, _) = match transition {
-        Transition::Complete { failure } => {
-            (&[StatusKind::Running, StatusKind::Claimed], failure, false)
-        }
+        Transition::Complete { failure } => (
+            &[
+                StatusKind::Running,
+                StatusKind::Claimed,
+                StatusKind::AwaitingStartAck,
+            ],
+            failure,
+            false,
+        ),
         Transition::Cancel => (
             &[
                 StatusKind::Pending,
                 StatusKind::Waiting,
                 StatusKind::Paused,
                 StatusKind::Claimed,
+                StatusKind::AwaitingStartAck,
                 StatusKind::Running,
             ],
             true,
             false,
         ),
-        Transition::Timeout => (&[StatusKind::Running], true, true),
+        Transition::Timeout => (
+            &[StatusKind::Running, StatusKind::AwaitingStartAck],
+            true,
+            true,
+        ),
     };
     // Replaces propagation's initial link read. No edge can be added later, so
     // an empty child set proves a completion only needs its guarded root UPDATE.
@@ -111,13 +127,10 @@ pub(crate) async fn prepare_transition(
     let rows = t::task
         .left_join(l::link.on(l::parent_id.eq(t::id)))
         .filter(t::id.eq(task_id).and(t::status.eq_any(statuses)))
-        .filter(diesel::dsl::not(timeout.into_sql::<sql_types::Bool>()).or(
-            t::started_at.is_not_null().and(t::last_updated.lt(
-                now.into_sql::<sql_types::Timestamptz>()
-                    - (PgInterval::from_microseconds(1_000_000).into_sql::<sql_types::Interval>()
-                        * t::timeout),
-            )),
-        ))
+        .filter(
+            diesel::dsl::not(timeout.into_sql::<sql_types::Bool>())
+                .or(diesel::dsl::sql::<sql_types::Bool>(TIMED_OUT)),
+        )
         .select((
             t::status,
             l::child_id.nullable(),
@@ -144,7 +157,7 @@ pub(crate) async fn prepare_transition(
     let sql = if timeout {
         TRY_LOCK_SQL.as_str()
     } else {
-        LOCK_SQL
+        LOCK_SQL.as_str()
     };
     let row = diesel::sql_query(sql)
         .bind::<diesel::sql_types::Uuid, _>(task_id)

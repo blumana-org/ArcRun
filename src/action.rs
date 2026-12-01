@@ -278,8 +278,20 @@ impl ActionExecutor {
     ) -> Result<Option<NewActionDto>, String> {
         match action.kind {
             ActionKindEnum::Webhook => {
-                let params: WebhookParams = serde_json::from_value(action.params.clone())
+                let mut params: WebhookParams = serde_json::from_value(action.params.clone())
                     .map_err(|e| format!("Failed to parse webhook params: {}", e))?;
+                if action.trigger == TriggerKind::Start {
+                    const HEADER: &str = "X-Task-Start-Ack-Required";
+                    if let Some(headers) = &mut params.headers {
+                        headers.retain(|name, _| !name.eq_ignore_ascii_case(HEADER));
+                    }
+                    if task.require_start_ack {
+                        params
+                            .headers
+                            .get_or_insert_with(HashMap::new)
+                            .insert(HEADER.to_owned(), "true".to_owned());
+                    }
+                }
                 let trigger_str = match action.trigger {
                     TriggerKind::Start => "start",
                     TriggerKind::End => "end",

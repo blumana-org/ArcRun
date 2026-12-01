@@ -14,7 +14,8 @@ The object form of task creation can attach a batch `scope`, `metadata`, and `on
 |-------|---------|----------------|
 | Waiting | Dependencies remain outstanding | Becomes Pending when satisfied, or Failure when a required parent fails |
 | Pending | Eligible for scheduling | Becomes Claimed when rules allow admission |
-| Claimed | Reserved; start request may be waiting or in flight | Becomes Running after a successful start; stale claims return to Pending |
+| Claimed | Reserved; start request may be waiting or in flight | Becomes Running or AwaitingStartAck after a successful start; stale claims return to Pending |
+| AwaitingStartAck | Start request accepted, awaiting the worker’s explicit ACK | ACK starts execution. A completion callback can finish the task directly. |
 | Running | External work was accepted | Receiver reports Success/Failure, or inactivity causes Failure |
 | Paused | Scheduling explicitly suspended | Resume returns to Waiting or Pending |
 | Success | Work completed successfully | Terminal |
@@ -23,7 +24,7 @@ The object form of task creation can attach a batch `scope`, `metadata`, and `on
 
 Only Pending and Waiting tasks can be paused. Paused tasks still receive dependency updates and can fail when a required parent fails. Any non-terminal task can be canceled.
 
-Completion reports are accepted while Running or Claimed, allowing a fast receiver to finish before the start request returns. Repeating the same terminal result is an idempotent no-op. There is no automatic retry of a failed task; webhook notification retries do not rerun the task.
+Completion reports are accepted while Running, AwaitingStartAck or Claimed, allowing a fast receiver to finish before the start request returns. Repeating the same terminal result is an idempotent no-op. There is no automatic retry of a failed task; webhook notification retries do not rerun the task.
 
 Dead-end cancellation is enabled by default. When a non-terminal ancestor has no non-terminal children left, it can be canceled and the check continues upward. A task with `dead_end_barrier: true` can itself be canceled but stops that upward traversal.
 
@@ -86,7 +87,7 @@ Add this fragment to a task to limit simultaneous claims for one tenant:
 
 `Concurency` and `max_concurency` are the exact API spellings. Use the same rule on tasks that should share a limit. The reservation key includes matcher kind, status, and the selected metadata values; an empty `fields` array shares a limit across that kind rather than separating tenants.
 
-Reservations are acquired at Claimed and held while Running. Only tasks that claimed through the same rule key contribute. Every field named in the matcher must exist in the task metadata; otherwise admission is blocked. Matching tasks without that rule do not consume the reservation. Rules are shared across batches, so include a batch-specific value in task metadata if a limit should be isolated to one batch.
+Reservations are acquired at Claimed and held while AwaitingStartAck or Running. Only tasks that claimed through the same rule key contribute. Every field named in the matcher must exist in the task metadata; otherwise admission is blocked. Matching tasks without that rule do not consume the reservation. Rules are shared across batches, so include a batch-specific value in task metadata if a limit should be isolated to one batch.
 
 All rules on a task must allow admission. Batch rule updates apply only to Waiting, Pending, and Paused tasks; existing claims keep their reservations.
 
@@ -110,7 +111,7 @@ A task using Capacity must provide `expected_count`, and the matcher status must
 
 Admission checks whether the existing shared charge is below `max_capacity` before adding the candidate. For example, a charge of 400 allows a new task with 200 remaining items, raising the total to 600. Capacity is an admission threshold, not a hard upper bound on the total after admission.
 
-Progress persisted by the PUT counter updater reduces the reservation. Direct PATCH progress updates do not reduce it mid-run. Charges are released when tasks leave Claimed/Running.
+Progress persisted by the PUT counter updater reduces the reservation. Direct PATCH progress updates do not reduce it mid-run. Charges are released when tasks leave Claimed/AwaitingStartAck/Running.
 
 ## Deduplication
 

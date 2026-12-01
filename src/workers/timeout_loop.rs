@@ -101,7 +101,6 @@ pub async fn timeout_loop(
                         Ok(true) => {
                             progressed = true;
                             metrics::record_task_timeout();
-                            metrics::record_status_transition("Running", "Failure");
                             // on_failure notifications (task + cascade + dead-end
                             // ancestors) were enqueued into the outbox inside the
                             // transaction; the delivery loop sends them async.

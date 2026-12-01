@@ -423,7 +423,7 @@ pub(crate) async fn cancel_dead_end_ancestors<'a>(
                 FOR UPDATE OF t SKIP LOCKED
             )
             UPDATE task
-            SET status = 'canceled',
+            SET status = 'canceled', start_ack_deadline = NULL,
                 failure_reason = 'All child tasks already terminated',
                 ended_at = now(),
                 last_updated = now()
@@ -457,7 +457,10 @@ pub(crate) async fn cancel_dead_end_ancestors<'a>(
             );
             all_canceled.push(CanceledAncestor {
                 id: row.id,
-                was_active: row.prev_status == "running" || row.prev_status == "claimed",
+                was_active: matches!(
+                    row.prev_status.as_str(),
+                    "running" | "claimed" | "awaiting_start_ack"
+                ),
             });
         }
     }
@@ -490,7 +493,7 @@ pub async fn cancel_task<'a>(
                             message: format!("Task {} not found", task_id),
                         },
                         Some(s) => crate::error::ArcRunError::InvalidState {
-                            message: format!("Cannot cancel task in {:?} state (only Pending, Waiting, Paused, Claimed, or Running tasks can be canceled)", s),
+                            message: format!("Cannot cancel task in {:?} state (only Pending, Waiting, Paused, Claimed, AwaitingStartAck, or Running tasks can be canceled)", s),
                         },
                     });
                 }
@@ -499,6 +502,7 @@ pub async fn cancel_task<'a>(
             diesel::update(task.filter(id.eq(task_id)))
                 .set((
                     status.eq(StatusKind::Canceled),
+                    start_ack_deadline.eq(None::<chrono::DateTime<chrono::Utc>>),
                     ended_at.eq(diesel::dsl::now),
                     last_updated.eq(diesel::dsl::now),
                 ))
@@ -533,7 +537,7 @@ pub async fn cancel_task<'a>(
             // start_loop A4), so the cancel is delivered only after the actions exist; a
             // Claimed task that never returned a cancel action prefetches zero actions ⇒
             // fast-path success (no HTTP).
-            if matches!(prepared.previous_status, StatusKind::Running | StatusKind::Claimed) {
+            if matches!(prepared.previous_status, StatusKind::Running | StatusKind::Claimed | StatusKind::AwaitingStartAck) {
                 enqueue_cancel_outbox(&task_id, conn).await?;
             }
             for child_id in &cascade_failed {

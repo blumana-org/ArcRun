@@ -262,14 +262,28 @@ pub fn validate_new_task(dto: &NewTaskDto) -> ValidationResult {
 pub fn validate_update_task(dto: &UpdateTaskDto) -> ValidationResult {
     let mut errors = Vec::new();
 
-    // Validate status transition (only Success or Failure allowed via API)
+    // A start ACK is a retry-safe, status-only update.
     if let Some(ref status) = dto.status {
         match status {
-            StatusKind::Success | StatusKind::Failure => {}
+            StatusKind::Running
+                if dto.metadata.is_some()
+                    || dto.new_success.is_some()
+                    || dto.new_failures.is_some()
+                    || dto.failure_reason.is_some()
+                    || dto.expected_count.is_some()
+                    || dto.priority.is_some() =>
+            {
+                errors.push(ValidationError {
+                    field: "status".into(),
+                    message: "Send the start ACK as a status-only PATCH".into(),
+                });
+            }
+            StatusKind::Running | StatusKind::Success | StatusKind::Failure => {}
             _ => {
                 errors.push(ValidationError {
                     field: "status".to_string(),
-                    message: "Status can only be updated to Success or Failure".to_string(),
+                    message: "Status can only be updated to Running, Success or Failure"
+                        .to_string(),
                 });
             }
         }
@@ -524,6 +538,7 @@ mod tests {
 
     fn make_valid_task(id: &str) -> NewTaskDto {
         NewTaskDto {
+            require_start_ack: None,
             id: id.to_string(),
             name: "Test Task".to_string(),
             kind: "test".to_string(),

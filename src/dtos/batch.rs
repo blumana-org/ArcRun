@@ -37,6 +37,8 @@ pub struct BatchStatusCounts {
     pub waiting: i64,
     pub pending: i64,
     pub claimed: i64,
+    #[serde(default)]
+    pub awaiting_start_ack: i64,
     pub running: i64,
     pub success: i64,
     pub failure: i64,
@@ -123,6 +125,7 @@ pub struct StopBatchResponseDto {
     pub canceled_pending: i64,
     /// Number of Claimed tasks that were canceled (on_start may be in flight).
     pub canceled_claimed: i64,
+    pub canceled_awaiting_start_ack: i64,
     /// Number of Running tasks that were canceled (cancel webhooks fired if registered).
     pub canceled_running: i64,
     /// Number of Paused tasks that were canceled.

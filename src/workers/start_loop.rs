@@ -689,11 +689,32 @@ async fn execute_webhook_for_task(
     // logged + skipped, never rolling back the transition — the 4.2 decision),
     // so the tx rolls back only on a genuine DB error.
     let task_id = task.id;
+    let requires_ack = task.require_start_ack;
     let tx_result: Result<bool, _> = db_operation::run_in_transaction(&mut conn, move |conn| {
         let key = idempotency_key;
         let cancel_tasks = cancel_tasks;
         Box::pin(async move {
-            let ran = db_operation::mark_task_running(conn, &task_id).await?;
+            let ran = if requires_ack {
+                // On recovery, only a durably accepted start may skip the HTTP call.
+                // Keep its original acceptance time if the claim had to be reacquired.
+                diesel::sql_query(
+                    "UPDATE task SET status = 'awaiting_start_ack',
+                         start_ack_deadline = (CASE WHEN $2 THEN now() ELSE w.updated_at END)
+                             + timeout * interval '1 second',
+                         last_updated = now()
+                     FROM webhook_execution w
+                     WHERE task.id = $1 AND task.status = 'claimed'
+                       AND w.idempotency_key = $3 AND ($2 OR w.status = 'success')",
+                )
+                .bind::<diesel::sql_types::Uuid, _>(task_id)
+                .bind::<diesel::sql_types::Bool, _>(claimed)
+                .bind::<diesel::sql_types::Text, _>(&key)
+                .execute(conn)
+                .await?
+                    == 1
+            } else {
+                db_operation::mark_task_running(conn, &task_id).await?
+            };
             if claimed {
                 db_operation::save_cancel_actions(conn, task_id, &cancel_tasks).await?;
                 db_operation::complete_webhook_execution(conn, &key, true).await?;
@@ -704,6 +725,9 @@ async fn execute_webhook_for_task(
     .await;
 
     match tx_result {
+        Ok(true) if requires_ack => {
+            metrics::record_status_transition("Claimed", "AwaitingStartAck")
+        }
         Ok(true) => {
             metrics::record_status_transition("Claimed", "Running");
             // Scheduler latency: time from task creation to actually running.
@@ -720,8 +744,8 @@ async fn execute_webhook_for_task(
             // still persisted inside the tx above (A4), atomically with the
             // start-row completion, so a cancel notification already enqueued by
             // the concurrent transition will be delivered WITH them.
-            log::warn!(
-                "Start worker: task {} no longer claimed; skipping running transition",
+            log::debug!(
+                "Start worker: task {} required no further start transition",
                 task.id
             );
         }

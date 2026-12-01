@@ -230,6 +230,7 @@ export default function DagPage() {
         result.canceled_waiting +
         result.canceled_pending +
         result.canceled_claimed +
+        result.canceled_awaiting_start_ack +
         result.canceled_running +
         result.canceled_paused;
       setError(null);

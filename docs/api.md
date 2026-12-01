@@ -90,7 +90,8 @@ Example domains must be replaced with your receivers. The [local walkthrough](ge
 | `name` | Yes | Non-empty display name; maximum 255 bytes |
 | `kind` | Yes | Non-empty task category; maximum 100 bytes |
 | `on_start` | Yes | One webhook action |
-| `timeout` | No | Inactivity timeout while Running, 1–86400 seconds; default 60 |
+| `require_start_ack` | No | Require a start callback. An explicit task setting overrides the batch setting, which defaults to false. |
+| `timeout` | No | ACK wait and inactivity timeout while Running, 1–86400 seconds; default 60 |
 | `metadata` | No | JSON metadata, maximum 64 KiB; used by rule and deduplication matchers |
 | `dependencies` | No | Array of `{ "id": "earlier-local-id", "requires_success": true }` |
 | `on_success` | No | Array of webhook actions for Success |
@@ -204,19 +205,21 @@ To report failure:
 {"status":"Failure","failure_reason":"Source service unavailable"}
 ```
 
-PATCH applies to Running or Claimed tasks. Supported fields are `status`, `new_success`, `new_failures`, `metadata`, `expected_count`, `priority`, and `failure_reason`. Counters are non-negative increments. `metadata` replaces the entire stored value. The target status can only be Success or Failure; Failure requires a reason.
+When `require_start_ack` is enabled, PATCH the webhook's `handle` with `{"status":"Running"}` when execution begins. Send this ACK alone. Repeating it while Running returns `200` and preserves the original start time. An incompatible state or disabled ACK policy returns `409`. A receiver reporting completion before its ACK sets both lifecycle timestamps to the completion time.
+
+Completion and progress apply to Running, Claimed or AwaitingStartAck tasks. Supported fields are `status`, `new_success`, `new_failures`, `metadata`, `expected_count`, `priority`, and `failure_reason`. Counters are non-negative increments. `metadata` replaces the entire stored value. A Failure report requires a reason.
 
 The response follows the commit of the update, dependency propagation, and notification enqueue. End webhooks are delivered asynchronously.
 
 | Situation | Response |
 |-----------|----------|
-| Running/Claimed task updated | `200` |
+| Running/Claimed/AwaitingStartAck task updated | `200` |
 | Same terminal status requested again | `200`, no-op; additional fields are not reapplied |
 | Different terminal status, or another state cannot accept completion | `409`, with `current_status` |
 | Unknown or archived task | `404` |
 | Invalid values | `400` |
 
-Without `status`, PATCH can synchronously update progress or metadata, but only for Running/Claimed tasks. If no row matches that condition, it returns `404` even if a task in another state exists. Priority updates have the same restriction.
+Without `status`, PATCH can synchronously update progress or metadata, but only for Running/Claimed/AwaitingStartAck tasks. If no row matches that condition, it returns `404` even if a task in another state exists. Priority updates have the same restriction.
 
 ## Update progress counters
 
@@ -237,13 +240,13 @@ Persisted increments refresh the inactivity timestamp. Updates are not idempoten
 
 | Endpoint | Allowed source states | Result |
 |----------|-----------------------|--------|
-| `DELETE /task/{task_id}` | Waiting, Pending, Paused, Claimed, Running | Canceled |
+| `DELETE /task/{task_id}` | Waiting, Pending, Paused, Claimed, AwaitingStartAck, Running | Canceled |
 | `PATCH /task/pause/{task_id}` | Pending, Waiting | Paused |
 | `PATCH /task/resume/{task_id}` | Paused | Waiting if dependencies remain, otherwise Pending |
 
 These return `200` on success, `400` for an existing task in a disallowed state, and `404` for an unknown or archived task.
 
-Cancellation fails dependent children that require success. Cancel actions for Claimed/Running tasks are queued for asynchronous delivery. Paused tasks still receive dependency updates and can fail when a required parent fails.
+Cancellation fails dependent children that require success. Cancel actions for Claimed/AwaitingStartAck/Running tasks are queued for asynchronous delivery. Paused tasks still receive dependency updates and can fail when a required parent fails.
 
 ## List batches
 
@@ -282,9 +285,9 @@ The success/failure totals count processed items. The per-status counts count ta
 DELETE /batch/{batch_id}
 ```
 
-Cancels every non-terminal task with reason `Batch stopped`. Already terminal tasks remain unchanged. Cancel notifications for formerly Claimed/Running tasks are queued transactionally.
+Cancels every non-terminal task with reason `Batch stopped`. Already terminal tasks remain unchanged. Cancel notifications for formerly Claimed/AwaitingStartAck/Running tasks are queued transactionally.
 
-Returns `200` with counts in `canceled_waiting`, `canceled_pending`, `canceled_claimed`, `canceled_running`, `canceled_paused`, and `already_terminal`, plus `batch_id`. Batches with no current tasks return `404`, including fully archived or fully deduplicated batches.
+Returns `200` with counts in `canceled_waiting`, `canceled_pending`, `canceled_claimed`, `canceled_awaiting_start_ack`, `canceled_running`, `canceled_paused`, and `already_terminal`, plus `batch_id`. Batches with no current tasks return `404`, including fully archived or fully deduplicated batches.
 
 ## Update batch rules
 
@@ -302,7 +305,7 @@ Content-Type: application/json
 }
 ```
 
-Replaces rules on Waiting, Pending, and Paused tasks of the specified kind. Claimed/Running tasks retain their rules and reservations. An empty rules array removes rules from eligible tasks.
+Replaces rules on Waiting, Pending, and Paused tasks of the specified kind. Claimed/AwaitingStartAck/Running tasks retain their rules and reservations. An empty rules array removes rules from eligible tasks.
 
 Returns `200` with `batch_id`, `kind`, and `updated_count`, including zero when no task of that kind is eligible. Invalid rules or an empty kind return `400`; a batch with no current tasks returns `404`.
 

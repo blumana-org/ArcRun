@@ -394,6 +394,8 @@ async fn test_capacity_rule_with_no_expected_count() {
         priority: 0,
         claimed_slot_keys: None,
         capacity_charge: None,
+        require_start_ack: false,
+        start_ack_deadline: None,
     };
 
     let mut conn = state.pool.get().await.unwrap();

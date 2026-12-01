@@ -27,10 +27,10 @@ const BIND_BUDGET: usize = 60_000;
 
 /// Bind parameters per row for each grouped INSERT. These MUST match the number of
 /// columns in the corresponding `Insertable` struct — bump them if a column is added:
-///   - `models::NewTask`: 13 columns.
+///   - `models::NewTask`: 14 columns.
 ///   - `models::Link`: 3 columns.
 ///   - `models::NewAction`: 5 columns.
-const TASK_BINDS_PER_ROW: usize = 13;
+const TASK_BINDS_PER_ROW: usize = 14;
 const LINK_BINDS_PER_ROW: usize = 3;
 const ACTION_BINDS_PER_ROW: usize = 5;
 
@@ -312,6 +312,7 @@ fn resolve_task(
         expected_count: dto.expected_count,
         dead_end_barrier: dto.dead_end_barrier.unwrap_or(false),
         priority: dto.priority.unwrap_or(0),
+        require_start_ack: dto.require_start_ack.unwrap_or(false),
     };
 
     PreparedTask {
@@ -542,15 +543,20 @@ pub async fn mark_task_running<'a>(
     use crate::schema::task::dsl::*;
     use diesel::dsl::now;
 
-    let updated_count =
-        diesel::update(task.filter(id.eq(task_id).and(status.eq(StatusKind::Claimed))))
-            .set((
-                status.eq(StatusKind::Running),
-                started_at.eq(now),
-                last_updated.eq(now),
-            ))
-            .execute(conn)
-            .await?;
+    let updated_count = diesel::update(
+        task.filter(
+            id.eq(task_id)
+                .and(status.eq(StatusKind::Claimed))
+                .and(require_start_ack.eq(false)),
+        ),
+    )
+    .set((
+        status.eq(StatusKind::Running),
+        started_at.eq(now),
+        last_updated.eq(now),
+    ))
+    .execute(conn)
+    .await?;
 
     Ok(updated_count == 1)
 }

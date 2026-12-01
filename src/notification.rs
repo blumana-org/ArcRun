@@ -83,6 +83,7 @@ mod tests {
             StatusKind::Pending,
             StatusKind::Waiting,
             StatusKind::Claimed,
+            StatusKind::AwaitingStartAck,
             StatusKind::Running,
             StatusKind::Paused,
         ] {

@@ -28,7 +28,7 @@ export default function TimelineView(props: Props) {
     });
 
     // Running bars grow with time: tick only while something is running.
-    const live = tasks.some((t) => t.status === 'Running' || t.status === 'Claimed');
+    const live = tasks.some((t) => t.status === 'Running' || t.status === 'Claimed' || t.status === 'AwaitingStartAck');
     const now = live ? clock() : Date.now();
     let minTime = Infinity;
     let maxTime = -Infinity;
@@ -94,7 +94,7 @@ export default function TimelineView(props: Props) {
     const tl = timeline();
     if (!tl) return 0;
     const hasRunning = tl.tasks.some(
-      (t) => t.status === 'Running' || t.status === 'Claimed',
+      (t) => t.status === 'Running' || t.status === 'Claimed' || t.status === 'AwaitingStartAck',
     );
     return hasRunning ? timeToX(tl.now) : -1;
   };
@@ -198,7 +198,7 @@ export default function TimelineView(props: Props) {
                   ? new Date(task.ended_at).getTime()
                   : null;
                 const isRunning =
-                  task.status === 'Running' || task.status === 'Claimed';
+                  task.status === 'Running' || task.status === 'Claimed' || task.status === 'AwaitingStartAck';
 
                 const barStart = started ?? created;
                 const barEnd = () => ended ?? (isRunning ? timeline()!.now : barStart);

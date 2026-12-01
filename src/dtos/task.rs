@@ -48,7 +48,7 @@ pub struct NewTaskDto {
     /// Task category/type. Used for concurrency rule matching and filtering. Must be non-empty,
     /// max 100 UTF-8 bytes. Examples: "ci", "deploy", "clustering", "etl".
     pub kind: String,
-    /// Maximum inactivity time in seconds while Running, measured from last_updated.
+    /// Seconds allowed for a start ACK and for inactivity while Running.
     /// Must be positive, max 86400 (24 hours). Defaults to 60 seconds.
     pub timeout: Option<i32>,
     /// Arbitrary JSON metadata attached to the task. Used for concurrency rule matching (via
@@ -67,6 +67,8 @@ pub struct NewTaskDto {
     /// The webhook receives a `?handle=<callback_url>` query parameter for reporting completion.
     /// The webhook response body can optionally return a `NewActionDto` JSON to register a cancel action.
     pub on_start: NewActionDto,
+    /// Require an explicit start callback. Defaults to the batch setting or false.
+    pub require_start_ack: Option<bool>,
 
     /// Dependencies on other tasks in the same batch. If specified, this task starts as `Waiting`
     /// and transitions to `Pending` only when all dependencies are met.
@@ -96,6 +98,8 @@ pub struct NewTaskDto {
 /// Notification delivery may repeat.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateTaskBatchDto {
+    /// Default start acknowledgment policy for tasks in this batch.
+    pub require_start_ack: Option<bool>,
     /// The tasks to create (same semantics as the bare-array form).
     pub tasks: Vec<NewTaskDto>,
     /// Webhook actions queued as one event when the last inserted task becomes
@@ -143,12 +147,17 @@ impl CreateTaskBody {
                 scope: None,
                 metadata: None,
             },
-            CreateTaskBody::WithBatch(b) => BatchParts {
-                tasks: b.tasks,
-                on_batch_complete: b.on_batch_complete,
-                scope: b.scope,
-                metadata: b.metadata,
-            },
+            CreateTaskBody::WithBatch(mut b) => {
+                for task in &mut b.tasks {
+                    task.require_start_ack = task.require_start_ack.or(b.require_start_ack);
+                }
+                BatchParts {
+                    tasks: b.tasks,
+                    on_batch_complete: b.on_batch_complete,
+                    scope: b.scope,
+                    metadata: b.metadata,
+                }
+            }
         }
     }
 }
@@ -245,7 +254,7 @@ impl From<BasicTaskRow> for BasicTaskDto {
 /// Payload for updating a task. Used by both `PATCH /task/{id}` (status update) and `PUT /task/{id}` (counter update).
 ///
 /// ## For PATCH (status update):
-/// Set `status` to `Success` or `Failure`. When `Failure`, `failure_reason` is required.
+/// Send a status-only `Running` to acknowledge start, or set `status` to `Success` or `Failure`. When `Failure`, `failure_reason` is required.
 /// Other fields are optional.
 ///
 /// ## For PUT (counter update):
@@ -257,7 +266,7 @@ pub struct UpdateTaskDto {
     /// metadata entirely, so send the complete object to preserve existing fields.
     /// Only used by PATCH.
     pub metadata: Option<serde_json::Value>,
-    /// New status. Only `Success` and `Failure` are accepted via the API. Only used by PATCH.
+    /// New status. Use `Running` for the start ACK, or `Success` / `Failure` for completion. Only used by PATCH.
     pub status: Option<StatusKind>,
     /// Number of successful sub-items to add to the counter. Only used by PUT. Must be non-negative.
     pub new_success: Option<i32>,
@@ -312,6 +321,9 @@ pub struct ActionDto {
 /// rules, metadata, counters, and timestamps.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct TaskDto {
+    /// Effective start acknowledgment policy.
+    #[serde(default)]
+    pub require_start_ack: bool,
     /// Server-assigned UUID.
     pub id: uuid::Uuid,
     /// Human-readable name.
@@ -431,6 +443,7 @@ impl TaskDto {
     pub fn new(base_task: Task, actions: Vec<Action>) -> Self {
         Self {
             id: base_task.id,
+            require_start_ack: base_task.require_start_ack,
             name: base_task.name,
             kind: base_task.kind,
             status: base_task.status,

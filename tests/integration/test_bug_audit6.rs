@@ -61,6 +61,8 @@ fn snapshot(id: uuid::Uuid, rules: serde_json::Value) -> Task {
         priority: 0,
         claimed_slot_keys: None,
         capacity_charge: None,
+        require_start_ack: false,
+        start_ack_deadline: None,
     }
 }
 

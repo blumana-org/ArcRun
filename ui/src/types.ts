@@ -2,6 +2,7 @@ export type TaskStatus =
   | 'Waiting'
   | 'Pending'
   | 'Claimed'
+  | 'AwaitingStartAck'
   | 'Running'
   | 'Success'
   | 'Failure'
@@ -45,6 +46,7 @@ export type Strategy = ConcurencyRule | CapacityRule;
 
 export interface TaskDetail extends BasicTask {
   timeout: number;
+  require_start_ack: boolean;
   metadata: Record<string, unknown>;
   failure_reason: string | null;
   last_updated: string;
@@ -74,6 +76,7 @@ export interface BatchStatusCounts {
   waiting: number;
   pending: number;
   claimed: number;
+  awaiting_start_ack: number;
   running: number;
   success: number;
   failure: number;
@@ -86,6 +89,7 @@ export interface StopBatchResponse {
   canceled_waiting: number;
   canceled_pending: number;
   canceled_claimed: number;
+  canceled_awaiting_start_ack: number;
   canceled_running: number;
   canceled_paused: number;
   already_terminal: number;

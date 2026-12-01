@@ -256,7 +256,9 @@ export default function BatchesPage() {
                 <div class="mt-2 flex flex-wrap gap-1">
                   <For each={STATUS_ORDER}>
                     {(status) => {
-                      const key = status.toLowerCase() as keyof typeof batch.status_counts;
+                      const key = status === 'AwaitingStartAck'
+                        ? 'awaiting_start_ack'
+                        : status.toLowerCase() as keyof typeof batch.status_counts;
                       const count = batch.status_counts[key];
                       return (
                         <Show when={count > 0}>

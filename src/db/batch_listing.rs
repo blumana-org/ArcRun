@@ -198,6 +198,7 @@ pub(crate) async fn list_batches<'a>(
         match row.status_text.as_str() {
             "waiting" => entry.status_counts.waiting = row.cnt,
             "pending" => entry.status_counts.pending = row.cnt,
+            "awaiting_start_ack" => entry.status_counts.awaiting_start_ack = row.cnt,
             "claimed" => entry.status_counts.claimed = row.cnt,
             "running" => entry.status_counts.running = row.cnt,
             "success" => entry.status_counts.success = row.cnt,
@@ -234,6 +235,8 @@ pub(crate) async fn get_batch_stats<'a>(
         #[diesel(sql_type = sql_types::BigInt)]
         claimed: i64,
         #[diesel(sql_type = sql_types::BigInt)]
+        awaiting_start_ack: i64,
+        #[diesel(sql_type = sql_types::BigInt)]
         running: i64,
         #[diesel(sql_type = sql_types::BigInt)]
         cnt_success: i64,
@@ -260,6 +263,7 @@ pub(crate) async fn get_batch_stats<'a>(
             END AS total_expected,
             COUNT(*) FILTER (WHERE t.status = 'waiting')::bigint AS waiting,
             COUNT(*) FILTER (WHERE t.status = 'pending')::bigint AS pending,
+            COUNT(*) FILTER (WHERE t.status = 'awaiting_start_ack')::bigint AS awaiting_start_ack,
             COUNT(*) FILTER (WHERE t.status = 'claimed')::bigint AS claimed,
             COUNT(*) FILTER (WHERE t.status = 'running')::bigint AS running,
             COUNT(*) FILTER (WHERE t.status = 'success')::bigint AS cnt_success,
@@ -289,6 +293,7 @@ pub(crate) async fn get_batch_stats<'a>(
             waiting: r.waiting,
             pending: r.pending,
             claimed: r.claimed,
+            awaiting_start_ack: r.awaiting_start_ack,
             running: r.running,
             success: r.cnt_success,
             failure: r.cnt_failure,

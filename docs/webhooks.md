@@ -9,7 +9,7 @@ ArcRun calls external services to start work and report lifecycle events. Receiv
 | `on_start` | After the scheduler claims a task | The start worker waits for the HTTP result |
 | `on_success` | A task reaches Success | Durable queue with retries |
 | `on_failure` | A task reaches Failure, including timeout or dependency failure | Durable queue with retries |
-| Cancel action | A Claimed/Running task is canceled | Durable queue with retries |
+| Cancel action | A Claimed/AwaitingStartAck/Running task is canceled | Durable queue with retries |
 | `on_batch_complete` | All inserted tasks in a batch are terminal | Durable queue with retries |
 
 The required `on_start` field contains one action. Success, failure, and batch-complete fields contain arrays of actions. A cancel action is registered through the start receiver's response.
@@ -46,6 +46,10 @@ Authorization: Bearer <arcrun-token>
 
 Include Authorization when ArcRun has `AUTH_TOKEN` configured. The callback URL itself contains no credential. Failure reports use `{"status":"Failure","failure_reason":"description"}`.
 
+A task or its batch can request an explicit start acknowledgment with `require_start_ack: true`. The start webhook then carries `X-Task-Start-Ack-Required: true`. A receiver can return HTTP 202 after enqueueing work. When execution begins, its worker sends `{"status":"Running"}` by PATCH to the supplied `handle`, or calls `TaskHandle::ack_start()` in the Rust SDK. Until then the task is `AwaitingStartAck` and holds its rule reservations. The same callback can arrive while the start request is still in flight.
+
+The ACK deadline is the time ArcRun records acceptance plus the task's `timeout` (default 60 seconds). Progress updates leave this deadline fixed. A missing ACK causes Failure with reason `Start ACK timeout` and an empty `started_at`. An ACK starts the usual execution inactivity timer. Before the ACK deadline a receiver can also report Success or Failure directly, in which case ArcRun records the same time for start and finish.
+
 A successful start response means the service accepted the work; it does not complete the task. A start request that fails marks the task Failure. Start execution is tracked separately from the notification queue and does not use its retry schedule.
 
 ### Registering cancellation
@@ -62,7 +66,7 @@ The start receiver can return an action as its JSON response body:
 }
 ```
 
-ArcRun validates and stores this action with the start result. Invalid cancel actions are logged and skipped. Cancellation can occur while the task is Claimed and the start call is still in flight, so cancel notifications cover both Claimed and Running tasks.
+ArcRun validates and stores this action with the start result. Invalid cancel actions are logged and skipped. Cancellation can occur while the task is Claimed and the start call is still in flight, so cancel notifications cover Claimed, AwaitingStartAck and Running tasks.
 
 ## Event identity
 

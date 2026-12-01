@@ -43,6 +43,7 @@ export function arcrunShellPriority(status: string): number {
       return 0;
     case 'Pending':
     case 'Claimed':
+    case 'AwaitingStartAck':
     case 'Waiting':
     case 'Paused':
       return 1;
